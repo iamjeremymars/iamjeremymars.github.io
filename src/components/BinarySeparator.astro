@@ -1,0 +1,243 @@
+---
+type Props = {
+  /**
+   * ASCII text to encode, one binary group per character. Keep it short:
+   * nine characters fill a wide separator.
+   */
+  label: string;
+  class?: string;
+};
+
+const { label, class: className } = Astro.props;
+
+type Item = { kind: "group"; bits: string[]; tier: number } | { kind: "gap" };
+
+// Not every group fits on a narrow screen, so each one gets a tier: tier 0 is
+// always shown, tier 1 once the separator is wide enough, tier 2 last (see
+// the container queries in the style block).
+const tierFor = (index: number) =>
+  index % 4 === 0 ? 0 : index % 2 === 0 ? 1 : 2;
+
+const items: Item[] = [];
+let index = 0;
+
+for (const char of label) {
+  // A space becomes a wider gap instead of a group of zero bits
+  if (char === " ") {
+    items.push({ kind: "gap" });
+    continue;
+  }
+
+  items.push({
+    kind: "group",
+    bits: (char.codePointAt(0) ?? 0).toString(2).padStart(8, "0").split(""),
+    tier: tierFor(index),
+  });
+  index += 1;
+}
+---
+
+<div
+  class:list={["binary-separator", className]}
+  data-binary-separator
+  aria-hidden="true"
+  title={label}
+>
+  <span class="binary-separator__groups">
+    {
+      items.map(item =>
+        item.kind === "gap" ? (
+          <span class="binary-separator__gap" />
+        ) : (
+          <span class="binary-separator__group" data-tier={item.tier}>
+            {item.bits.map(bit => (
+              <span class="binary-separator__bit" data-bit={bit}>
+                <span class="binary-separator__roll">
+                  <span>0</span>
+                  <span>1</span>
+                </span>
+              </span>
+            ))}
+          </span>
+        )
+      )
+    }
+  </span>
+</div>
+
+<script>
+  // A separator always settles on the real encoding of its label. Every so
+  // often a random bit rolls to the other digit for a moment, then back.
+  const FLIP_CHANCE = 0.012;
+  const FLIP_INTERVAL_MS = 90;
+  const FLIP_MIN_MS = 240;
+  const FLIP_MAX_MS = 480;
+
+  const bitsBySeparator = new WeakMap<HTMLElement, HTMLElement[]>();
+  const onScreen = new Set<HTMLElement>();
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  let frame = 0;
+  let lastFlip = 0;
+
+  function loop(time: number) {
+    // Stop when nothing is on screen or motion is reduced. The observer
+    // restarts the loop once there is something to animate again.
+    if (!onScreen.size || reducedMotion.matches) {
+      frame = 0;
+      return;
+    }
+
+    frame = requestAnimationFrame(loop);
+
+    if (document.hidden || time - lastFlip < FLIP_INTERVAL_MS) return;
+    lastFlip = time;
+
+    for (const separator of onScreen) {
+      for (const bit of bitsBySeparator.get(separator) ?? []) {
+        if (Math.random() > FLIP_CHANCE || bit.hasAttribute("data-glitch")) {
+          continue;
+        }
+
+        bit.setAttribute("data-glitch", "");
+        const duration =
+          FLIP_MIN_MS + Math.random() * (FLIP_MAX_MS - FLIP_MIN_MS);
+        setTimeout(() => bit.removeAttribute("data-glitch"), duration);
+      }
+    }
+  }
+
+  function start() {
+    if (frame || !onScreen.size || reducedMotion.matches) return;
+    lastFlip = 0;
+    frame = requestAnimationFrame(loop);
+  }
+
+  function setup() {
+    document
+      .querySelectorAll<HTMLElement>("[data-binary-separator]")
+      .forEach(separator => {
+        if (bitsBySeparator.has(separator)) return;
+
+        bitsBySeparator.set(
+          separator,
+          Array.from(separator.querySelectorAll<HTMLElement>("[data-bit]"))
+        );
+
+        new IntersectionObserver(entries => {
+          if (entries.some(entry => entry.isIntersecting)) {
+            onScreen.add(separator);
+          } else {
+            onScreen.delete(separator);
+          }
+          start();
+        }).observe(separator);
+      });
+  }
+
+  setup();
+  document.addEventListener("astro:after-swap", setup);
+
+  // View Transitions replace the page: forget the separators that are about
+  // to be removed so the loop stops.
+  document.addEventListener("astro:before-swap", () => onScreen.clear());
+
+  reducedMotion.addEventListener("change", start);
+</script>
+
+<style>
+  /* The separator is the container its groups measure themselves against */
+  .binary-separator {
+    container-type: inline-size;
+    display: flex;
+    align-items: center;
+    block-size: 1.75rem;
+    padding-inline: 0.125rem;
+    border-block: 1px solid var(--border);
+    color: var(--muted-foreground);
+    font-size: 0.6875rem;
+    line-height: 1;
+    letter-spacing: 0.05em;
+    user-select: none;
+
+    &::before,
+    &::after {
+      flex: none;
+      inline-size: 0.1875rem;
+      block-size: 0.75rem;
+      background: var(--accent);
+      content: "";
+    }
+  }
+
+  /* Groups spread along the whole line; the gap is only the minimum room
+     between two neighbouring items */
+  .binary-separator__groups {
+    display: flex;
+    flex: 1;
+    gap: 0.25rem;
+    padding-inline: 0.75rem;
+    justify-content: space-between;
+  }
+
+  .binary-separator__group {
+    display: none;
+    flex: none;
+  }
+
+  .binary-separator__gap {
+    flex: none;
+    inline-size: 1rem;
+  }
+
+  /* The wider the separator, the more of the encoding fits. Widths are the
+     room the groups need, plus gaps, padding and the end markers. */
+  .binary-separator__group[data-tier="0"] {
+    display: flex;
+  }
+
+  @container (min-width: 26.5rem) {
+    .binary-separator__groups {
+      gap: 1rem;
+    }
+
+    .binary-separator__group[data-tier="1"] {
+      display: flex;
+    }
+  }
+
+  @container (min-width: 45rem) {
+    .binary-separator__group {
+      display: flex;
+    }
+  }
+
+  /* Each bit is a one-line window over a column that holds 0 above 1 */
+  .binary-separator__bit {
+    display: block;
+    block-size: 1em;
+    overflow: hidden;
+  }
+
+  .binary-separator__roll {
+    display: flex;
+    flex-direction: column;
+    transition: translate 220ms cubic-bezier(0.65, 0, 0.35, 1);
+  }
+
+  .binary-separator__bit[data-bit="1"] .binary-separator__roll,
+  .binary-separator__bit[data-glitch] .binary-separator__roll {
+    translate: 0 -50%;
+  }
+
+  /* A glitched 1 shows 0, and the other way round */
+  .binary-separator__bit[data-bit="1"][data-glitch] .binary-separator__roll {
+    translate: 0 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .binary-separator__roll {
+      transition: none;
+    }
+  }
+</style>
